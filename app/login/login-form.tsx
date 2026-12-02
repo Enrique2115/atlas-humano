@@ -1,10 +1,10 @@
 'use client';
 
-import { useActionState, useState } from 'react';
+import { useActionState } from 'react';
 import { Lock, Mail } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { login, signup, type AuthFormState } from './actions';
+import { login, type AuthFormState } from './actions';
 
 const initialState: AuthFormState = {};
 
@@ -15,39 +15,14 @@ export default function LoginForm({
   nextPath: string;
   initialError?: string;
 }) {
-  const [mode, setMode] = useState<'login' | 'signup'>('login');
-  const [loginState, loginAction, loginPending] = useActionState(login, initialState);
-  const [signupState, signupAction, signupPending] = useActionState(signup, initialState);
-
-  const isLogin = mode === 'login';
-  const activeState = isLogin ? loginState : signupState;
-  const isPending = isLogin ? loginPending : signupPending;
-  const errorMessage = activeState.error ?? (isLogin ? initialError : undefined);
+  const [state, formAction, isPending] = useActionState(login, initialState);
+  const errorMessage = state.error ?? initialError;
 
   return (
     <div className="auth-card glass">
-      <div className="auth-tabs" role="tablist" aria-label="Modo de acceso">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={isLogin}
-          className={isLogin ? 'active' : ''}
-          onClick={() => setMode('login')}
-        >
-          Iniciar sesión
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={!isLogin}
-          className={!isLogin ? 'active' : ''}
-          onClick={() => setMode('signup')}
-        >
-          Crear cuenta
-        </button>
-      </div>
+      <h2 className="auth-card-title">Iniciar sesión</h2>
 
-      <form action={isLogin ? loginAction : signupAction} className="auth-form">
+      <form action={formAction} className="auth-form">
         <input type="hidden" name="next" value={nextPath} />
 
         <div className="auth-field">
@@ -73,10 +48,10 @@ export default function LoginForm({
               id="auth-password"
               name="password"
               type="password"
-              autoComplete={isLogin ? 'current-password' : 'new-password'}
+              autoComplete="current-password"
               required
               minLength={6}
-              placeholder={isLogin ? 'Tu contraseña' : 'Mínimo 6 caracteres'}
+              placeholder="Tu contraseña"
             />
           </div>
         </div>
@@ -87,22 +62,14 @@ export default function LoginForm({
           </div>
         )}
 
-        {activeState.success && (
-          <div className="auth-alert success" role="status">
-            {activeState.success}
-          </div>
-        )}
-
         <Button type="submit" className="auth-submit" disabled={isPending}>
-          {isPending
-            ? isLogin
-              ? 'Ingresando…'
-              : 'Creando cuenta…'
-            : isLogin
-              ? 'Entrar al atlas'
-              : 'Registrarme'}
+          {isPending ? 'Ingresando…' : 'Entrar al atlas'}
         </Button>
       </form>
+
+      <p className="auth-notice">
+        El acceso a la plataforma es privado y solo por invitación.
+      </p>
     </div>
   );
 }

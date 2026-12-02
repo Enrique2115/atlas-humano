@@ -8,7 +8,10 @@ export async function GET(request: NextRequest) {
   const token_hash = searchParams.get('token_hash');
   const type = searchParams.get('type') as EmailOtpType | null;
   const code = searchParams.get('code');
-  const next = isSafeRedirectPath(searchParams.get('next'));
+  const rawNext = searchParams.get('next');
+  const defaultNext =
+    type === 'invite' || type === 'recovery' ? '/auth/set-password' : '/';
+  const next = isSafeRedirectPath(rawNext ?? defaultNext);
 
   const redirectTo = request.nextUrl.clone();
   redirectTo.pathname = next;

@@ -20,7 +20,7 @@ export default async function LoginPage({
   const nextPath = isSafeRedirectPath(params.next ?? null);
   const initialError =
     params.error === 'confirm'
-      ? 'No pudimos verificar el enlace de confirmación. Probá iniciar sesión o registrarte nuevamente.'
+      ? 'El enlace de invitación o acceso no es válido o venció. Solicitá una nueva invitación o iniciá sesión.'
       : undefined;
 
   return (
