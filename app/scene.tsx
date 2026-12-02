@@ -5,6 +5,7 @@ import {OrbitControls} from 'three/examples/jsm/controls/OrbitControls.js';
 import {RoomEnvironment} from 'three/examples/jsm/environments/RoomEnvironment.js';
 import {mergeGeometries} from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import {createExplosionLayout} from './explosion-layout';
+import {layoutIsolatedLabels,type IsolatedLabelInput} from './isolated-labels';
 import {decodeModelResponse} from './model-download';
 import {PointerTap} from './pointer-tap';
 import {SYSTEMS,type Atlas,type SceneState} from './anatomy';
@@ -41,7 +42,37 @@ export default function AnatomyScene({atlas,state,onSelect,onProgress,onError}:P
   const markerMaterial=new T.PointsMaterial({color:0x64748b,size:5,sizeAttenuation:false,transparent:true,opacity:.72,depthTest:false});
   markerMaterial.onBeforeCompile=shader=>{shader.fragmentShader=shader.fragmentShader.replace('#include <clipping_planes_fragment>','#include <clipping_planes_fragment>\nif (distance(gl_PointCoord, vec2(0.5)) > 0.5) discard;');};
   const markers=new T.Points(markerGeometry,markerMaterial);markers.frustumCulled=false;markers.renderOrder=10;markers.visible=false;scene.add(markers);
-  const hover=document.createElement('div');hover.className='part-hover';hover.setAttribute('role','tooltip');hover.hidden=true;el.appendChild(hover);
+  const hover=document.createElement('div');hover.className='part-hover';hover.setAttribute('role','tooltip');hover.hidden=true;
+  const hoverTitle=document.createElement('span');hoverTitle.className='part-hover-title';
+  const hoverSub=document.createElement('span');hoverSub.className='part-hover-en';
+  hover.append(hoverTitle,hoverSub);el.appendChild(hover);
+  const labelsLayer=document.createElement('div');labelsLayer.className='isolated-labels-layer';labelsLayer.hidden=true;
+  const svgNs='http://www.w3.org/2000/svg';
+  const labelsSvg=document.createElementNS(svgNs,'svg');labelsSvg.setAttribute('class','isolated-labels-svg');labelsSvg.setAttribute('aria-hidden','true');
+  const labelsList=document.createElement('div');labelsList.className='isolated-labels-list';
+  const labelsNote=document.createElement('div');labelsNote.className='isolated-labels-note';labelsNote.hidden=true;
+  labelsLayer.append(labelsSvg,labelsList,labelsNote);el.appendChild(labelsLayer);
+  const partIndexById=new Map(atlas.parts.map((p,i)=>[p.id,i]));
+  let isolatedIndices:number[]=[],hoveredIndex=-1,lastLabelsKey='';
+  const setHovered=(nextIndex:number)=>{
+   if(hoveredIndex===nextIndex)return;
+   if(hoveredIndex>=0){selectedData[hoveredIndex*4+1]=0;}
+   hoveredIndex=nextIndex;
+   if(hoveredIndex>=0){selectedData[hoveredIndex*4+1]=255;}
+   selectionTexture.needsUpdate=true;dirty=true;
+   labelsLayer.querySelectorAll<HTMLElement>('[data-part-index]').forEach(node=>{
+    node.classList.toggle('is-hovered',Number(node.dataset.partIndex)===hoveredIndex);
+   });
+  };
+  const showHoverAt=(index:number,x:number,y:number)=>{
+   const part=atlas.parts[index];if(!part)return;
+   hoverTitle.textContent=part.name;
+   const showEn=part.nameEn&&part.nameEn.toLowerCase()!==part.name.toLowerCase();
+   hoverSub.textContent=showEn?part.nameEn:'';hoverSub.hidden=!showEn;
+   hover.hidden=false;
+   hover.style.left=`${Math.max(8,Math.min(x+14,el.clientWidth-260))}px`;
+   hover.style.top=`${Math.max(8,Math.min(y+18,el.clientHeight-72))}px`;
+  };
   type Target={index:number;x:number;y:number;left:number;right:number;top:number;bottom:number};let targets:Target[]=[];
   const projected=new T.Vector3();
   const findTarget=(x:number,y:number,radius:number)=>{
@@ -53,11 +84,11 @@ export default function AnatomyScene({atlas,state,onSelect,onProgress,onError}:P
    const m=new T.MeshStandardMaterial({color:SYSTEMS.find(s=>s.id===system)?.color??'#aebbb8',metalness:.08,roughness:.53,side:T.DoubleSide,transparent:system==='integumentary',opacity:system==='integumentary'?.1:1,depthWrite:system!=='integumentary'});
    m.onBeforeCompile=shader=>{
     shader.uniforms.partState={value:partTexture};shader.uniforms.selectionState={value:selectionTexture};shader.uniforms.stateWidth={value:width};
-    shader.vertexShader='attribute float partIndex; uniform sampler2D partState; uniform sampler2D selectionState; uniform float stateWidth; varying float partVisible; varying float partSelected;\n'+shader.vertexShader;
-    shader.vertexShader=shader.vertexShader.replace('#include <begin_vertex>','#include <begin_vertex>\nvec2 stateUv = vec2((partIndex + 0.5) / stateWidth, 0.5); vec4 state = texture2D(partState, stateUv); transformed += state.xyz; partVisible = state.w; partSelected = texture2D(selectionState, stateUv).r;');
-    shader.fragmentShader='varying float partVisible; varying float partSelected;\n'+shader.fragmentShader;
+    shader.vertexShader='attribute float partIndex; uniform sampler2D partState; uniform sampler2D selectionState; uniform float stateWidth; varying float partVisible; varying float partSelected; varying float partHovered;\n'+shader.vertexShader;
+    shader.vertexShader=shader.vertexShader.replace('#include <begin_vertex>','#include <begin_vertex>\nvec2 stateUv = vec2((partIndex + 0.5) / stateWidth, 0.5); vec4 state = texture2D(partState, stateUv); vec4 sel = texture2D(selectionState, stateUv); transformed += state.xyz; partVisible = state.w; partSelected = sel.r; partHovered = sel.g;');
+    shader.fragmentShader='varying float partVisible; varying float partSelected; varying float partHovered;\n'+shader.fragmentShader;
     shader.fragmentShader=shader.fragmentShader.replace('#include <clipping_planes_fragment>','#include <clipping_planes_fragment>\nif (partVisible < 0.5) discard;');
-    shader.fragmentShader=shader.fragmentShader.replace('#include <color_fragment>','#include <color_fragment>\ndiffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.42, 0.85, 0.78), partSelected * 0.75);');
+    shader.fragmentShader=shader.fragmentShader.replace('#include <color_fragment>','#include <color_fragment>\ndiffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.42, 0.85, 0.78), partSelected * 0.75);\ndiffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.14, 0.56, 0.52), partHovered * 0.72);');
    };materials.push(m);return m;
   };
   const mats=new Map(SYSTEMS.map(s=>[s.id,materialFor(s.id)]));
@@ -87,23 +118,53 @@ export default function AnatomyScene({atlas,state,onSelect,onProgress,onError}:P
   };
   const resize=()=>{layoutKey='';lastState=null;renderer.setPixelRatio(Math.min(devicePixelRatio,el.clientWidth<768||el.clientHeight<600?1.5:2));camera.aspect=el.clientWidth/el.clientHeight;camera.updateProjectionMatrix();renderer.setSize(el.clientWidth,el.clientHeight);fit(latest.current.view,amount);};const observer=new ResizeObserver(resize);observer.observe(el);
   const raycaster=new T.Raycaster(),pointer=new T.Vector2(),tap=new PointerTap(),worldBox=new T.Box3(),hitPoint=new T.Vector3();
-  const down=(e:PointerEvent)=>{hover.hidden=true;tap.down(e.pointerId,e.clientX,e.clientY,e.pointerType==='touch'?12:5);};
-  const move=(e:PointerEvent)=>{tap.move(e.pointerId,e.clientX,e.clientY);if(e.buttons||amount<.5||e.pointerType==='touch'){hover.hidden=true;return;}const rect=el.getBoundingClientRect(),x=e.clientX-rect.left,y=e.clientY-rect.top,index=findTarget(x,y,12);hover.hidden=index<0;renderer.domElement.style.cursor=index<0?'grab':'pointer';if(index>=0){hover.textContent=atlas.parts[index].name;hover.style.left=`${Math.max(8,Math.min(x+14,el.clientWidth-260))}px`;hover.style.top=`${Math.max(8,Math.min(y+18,el.clientHeight-55))}px`;}};
+  const down=(e:PointerEvent)=>{hover.hidden=true;setHovered(-1);tap.down(e.pointerId,e.clientX,e.clientY,e.pointerType==='touch'?12:5);};
+  const move=(e:PointerEvent)=>{
+   tap.move(e.pointerId,e.clientX,e.clientY);
+   const s=latest.current;
+   const isolatedCompositeHover=s.isolate&&isolatedIndices.length>1&&amount<.5&&ready;
+   if(e.buttons||e.pointerType==='touch'||(amount<.5&&!isolatedCompositeHover)){hover.hidden=true;setHovered(-1);renderer.domElement.style.cursor='grab';return;}
+   const rect=el.getBoundingClientRect(),x=e.clientX-rect.left,y=e.clientY-rect.top;
+   if(isolatedCompositeHover){
+    pointer.set((e.clientX-rect.left)/rect.width*2-1,-(e.clientY-rect.top)/rect.height*2+1);
+    raycaster.setFromCamera(pointer,camera);
+    let nearest=Infinity,found=-1;
+    for(const i of isolatedIndices){
+     const mesh=pickers[i];if(!mesh||data[i*4+3]<.5)continue;
+     worldBox.copy(bounds[i]).translate(mesh.position);
+     if(!raycaster.ray.intersectBox(worldBox,hitPoint))continue;
+     const hits=raycaster.intersectObject(mesh,false);
+     if(hits[0]&&hits[0].distance<nearest){nearest=hits[0].distance;found=i;}
+    }
+    setHovered(found);
+    renderer.domElement.style.cursor=found<0?'grab':'pointer';
+    if(found>=0){showHoverAt(found,x,y);}else{hover.hidden=true;}
+    return;
+   }
+   const index=findTarget(x,y,12);
+   setHovered(-1);
+   hover.hidden=index<0;
+   renderer.domElement.style.cursor=index<0?'grab':'pointer';
+   if(index>=0){showHoverAt(index,x,y);}
+  };
+  const leave=()=>{hover.hidden=true;setHovered(-1);renderer.domElement.style.cursor='grab';};
   const cancel=(e:PointerEvent)=>tap.cancel(e.pointerId);
   const up=(e:PointerEvent)=>{
    const validTap=tap.up(e.pointerId,e.clientX,e.clientY);if(!validTap||!ready)return;const rect=renderer.domElement.getBoundingClientRect();pointer.set((e.clientX-rect.left)/rect.width*2-1,-(e.clientY-rect.top)/rect.height*2+1);raycaster.setFromCamera(pointer,camera);
    let nearest=Infinity,found=-1;const hasSolid=atlas.parts.some((p,i)=>p.system!=='integumentary'&&data[i*4+3]>.5);
    pickers.forEach((mesh,i)=>{if(!mesh||data[i*4+3]<.5||(hasSolid&&atlas.parts[i].system==='integumentary'))return;worldBox.copy(bounds[i]).translate(mesh.position);if(!raycaster.ray.intersectBox(worldBox,hitPoint))return;const hits=raycaster.intersectObject(mesh,false);if(hits[0]&&hits[0].distance<nearest){nearest=hits[0].distance;found=i;}});
-   if(found<0&&amount>.45)found=findTarget(e.clientX-rect.left,e.clientY-rect.top,e.pointerType==='touch'?24:16);if(found>=0){hover.hidden=true;select.current(atlas.parts[found].id);}
+   if(found<0&&amount>.45)found=findTarget(e.clientX-rect.left,e.clientY-rect.top,e.pointerType==='touch'?24:16);if(found>=0){hover.hidden=true;setHovered(-1);select.current(atlas.parts[found].id);}
   };
-  renderer.domElement.addEventListener('pointerdown',down);renderer.domElement.addEventListener('pointermove',move);renderer.domElement.addEventListener('pointerup',up);renderer.domElement.addEventListener('pointercancel',cancel);
+  renderer.domElement.addEventListener('pointerdown',down);renderer.domElement.addEventListener('pointermove',move);renderer.domElement.addEventListener('pointerleave',leave);renderer.domElement.addEventListener('pointerup',up);renderer.domElement.addEventListener('pointercancel',cancel);
   const clock=new T.Clock();let lastExtent=-1;
   const animate=()=>{
    if(disposed)return;frame=requestAnimationFrame(animate);const dt=Math.min(clock.getDelta(),.05),s=latest.current;
-   const changed=lastState?.visible!==s.visible||lastState?.selected!==s.selected||lastState?.isolate!==s.isolate;
+   const changed=lastState?.visible!==s.visible||lastState?.selected!==s.selected||lastState?.isolate!==s.isolate||lastState?.showLabels!==s.showLabels||lastState?.inspectorOpen!==s.inspectorOpen;
    const moving=Math.abs(amount-s.explode)>.0001;
    if(moving){amount=T.MathUtils.damp(amount,s.explode,8,dt);dirty=true;}
    if(changed||moving||lastExtent<0){
+    isolatedIndices=s.isolate?s.selected.map(id=>partIndexById.get(id)).filter((i):i is number=>i!==undefined):[];
+    if(!s.isolate||isolatedIndices.length<=1){hover.hidden=true;setHovered(-1);}
     const visible=new Set(s.visible),selection=new Set(s.selected);
     const visibleParts=atlas.parts.filter(p=>s.isolate?selection.has(p.id):visible.has(p.system)||selection.has(p.id));
     const nextLayoutKey=visibleParts.map(p=>p.id).join(',')+':'+camera.aspect.toFixed(3);
@@ -127,11 +188,89 @@ export default function AnatomyScene({atlas,state,onSelect,onProgress,onError}:P
     lastIsolate=isolateKey;
    }
    controls.enableRotate=amount<.8;controls.mouseButtons.LEFT=amount<.8?T.MOUSE.ROTATE:T.MOUSE.PAN;controls.touches.ONE=amount<.8?T.TOUCH.ROTATE:T.TOUCH.PAN;ground.visible=platform.visible=ring.visible=innerRing.visible=amount<.5&&!s.isolate;markers.visible=amount>.75;controls.autoRotate=s.rotate&&!s.isolate&&amount<.4;controls.autoRotateSpeed=.65;controls.update();if(controls.autoRotate)dirty=true;
-   if(dirty){renderer.render(scene,camera);targets=[];if(amount>.45){const hasSolid=atlas.parts.some((p,i)=>p.system!=='integumentary'&&data[i*4+3]>.5);atlas.parts.forEach((p,i)=>{if(data[i*4+3]<.5||(hasSolid&&p.system==='integumentary'))return;let left=Infinity,right=-Infinity,top=Infinity,bottom=-Infinity;for(let corner=0;corner<8;corner++){projected.set(p.bounds[(corner&1)?1:0][0]+data[i*4],p.bounds[(corner&2)?1:0][1]+data[i*4+1],p.bounds[(corner&4)?1:0][2]+data[i*4+2]).project(camera);const x=(projected.x+1)*el.clientWidth/2,y=(1-projected.y)*el.clientHeight/2;left=Math.min(left,x);right=Math.max(right,x);top=Math.min(top,y);bottom=Math.max(bottom,y);}projected.copy(centers[i]).add(new T.Vector3(data[i*4],data[i*4+1],data[i*4+2])).project(camera);if(projected.z< -1||projected.z>1)return;targets.push({index:i,x:(projected.x+1)*el.clientWidth/2,y:(1-projected.y)*el.clientHeight/2,left,right,top,bottom});});}dirty=false;}
+   if(dirty){
+    renderer.render(scene,camera);targets=[];
+    if(amount>.45){const hasSolid=atlas.parts.some((p,i)=>p.system!=='integumentary'&&data[i*4+3]>.5);atlas.parts.forEach((p,i)=>{if(data[i*4+3]<.5||(hasSolid&&p.system==='integumentary'))return;let left=Infinity,right=-Infinity,top=Infinity,bottom=-Infinity;for(let corner=0;corner<8;corner++){projected.set(p.bounds[(corner&1)?1:0][0]+data[i*4],p.bounds[(corner&2)?1:0][1]+data[i*4+1],p.bounds[(corner&4)?1:0][2]+data[i*4+2]).project(camera);const x=(projected.x+1)*el.clientWidth/2,y=(1-projected.y)*el.clientHeight/2;left=Math.min(left,x);right=Math.max(right,x);top=Math.min(top,y);bottom=Math.max(bottom,y);}projected.copy(centers[i]).add(new T.Vector3(data[i*4],data[i*4+1],data[i*4+2])).project(camera);if(projected.z< -1||projected.z>1)return;targets.push({index:i,x:(projected.x+1)*el.clientWidth/2,y:(1-projected.y)*el.clientHeight/2,left,right,top,bottom});});}
+    const showIsolatedLabels=s.isolate&&!!s.showLabels&&isolatedIndices.length>1&&amount<.5&&ready;
+    if(showIsolatedLabels){
+     const w=el.clientWidth,h=el.clientHeight,mobile=w<768,landscape=w>h&&h<=600;
+     const safeLeft=mobile?12:w>1100?300:24;
+     let safeRight=mobile?w-12:w-90,safeTop=mobile?154:108,safeBottom=h-(mobile?210:188);
+     if(s.inspectorOpen){
+      if(landscape){safeRight=w-332;safeTop=96;safeBottom=h-126;}
+      else if(mobile){const sheet=document.querySelector('.detail-sheet')?.getBoundingClientRect();safeBottom=Math.min(safeBottom,(sheet?.top??h*.58)-14);}
+      else{safeRight=w-420;}
+     }
+     const boxSize=new T.Vector3();
+     const inputs:IsolatedLabelInput[]=isolatedIndices.map(i=>{
+      const p=atlas.parts[i],worldCenter=centers[i].clone().add(new T.Vector3(data[i*4],data[i*4+1],data[i*4+2]));
+      projected.copy(worldCenter).project(camera);
+      bounds[i].getSize(boxSize);
+      const dist=Math.max(.05,camera.position.distanceTo(worldCenter));
+      const priority=boxSize.length()/dist;
+      return {id:p.id,index:i,name:p.name,nameEn:p.nameEn,anchorX:(projected.x+1)*w/2,anchorY:(1-projected.y)*h/2,depth:projected.z,priority};
+     });
+     const layout=layoutIsolatedLabels(inputs,{width:w,height:h,safeLeft,safeRight,safeTop,safeBottom});
+     const nextKey=layout.labels.map(l=>`${l.index}:${Math.round(l.x)}:${Math.round(l.y)}:${Math.round(l.anchorX)}:${Math.round(l.anchorY)}`).join('|')+`:${layout.hiddenCount}`;
+     labelsLayer.hidden=layout.labels.length===0;
+     if(nextKey!==lastLabelsKey){
+      lastLabelsKey=nextKey;
+      labelsSvg.setAttribute('viewBox',`0 0 ${w} ${h}`);
+      labelsSvg.replaceChildren();
+      labelsList.replaceChildren();
+      for(const item of layout.labels){
+       const line=document.createElementNS(svgNs,'line');
+       line.setAttribute('class','isolated-label-line');
+       line.setAttribute('data-part-index',String(item.index));
+       line.setAttribute('x1',item.anchorX.toFixed(1));
+       line.setAttribute('y1',item.anchorY.toFixed(1));
+       line.setAttribute('x2',item.connectorX.toFixed(1));
+       line.setAttribute('y2',item.connectorY.toFixed(1));
+       if(item.index===hoveredIndex)line.classList.add('is-hovered');
+       labelsSvg.appendChild(line);
+
+       const dot=document.createElementNS(svgNs,'circle');
+       dot.setAttribute('class','isolated-label-dot');
+       dot.setAttribute('data-part-index',String(item.index));
+       dot.setAttribute('cx',item.anchorX.toFixed(1));
+       dot.setAttribute('cy',item.anchorY.toFixed(1));
+       dot.setAttribute('r','3.2');
+       if(item.index===hoveredIndex)dot.classList.add('is-hovered');
+       labelsSvg.appendChild(dot);
+
+       const btn=document.createElement('button');
+       btn.type='button';
+       btn.className=`isolated-label ${item.side==='left'?'is-left':'is-right'}`;
+       if(item.index===hoveredIndex)btn.classList.add('is-hovered');
+       btn.dataset.partIndex=String(item.index);
+       btn.style.left=`${Math.round(item.x)}px`;
+       btn.style.top=`${Math.round(item.y)}px`;
+       btn.style.width=`${Math.round(item.width)}px`;
+       btn.textContent=item.name;
+       btn.title=item.nameEn&&item.nameEn.toLowerCase()!==item.name.toLowerCase()?`${item.name} (${item.nameEn})`:item.name;
+       btn.addEventListener('pointerenter',()=>{setHovered(item.index);});
+       btn.addEventListener('pointerleave',()=>{setHovered(-1);});
+       btn.addEventListener('click',()=>{hover.hidden=true;setHovered(-1);select.current(item.id);});
+       labelsList.appendChild(btn);
+      }
+      if(layout.hiddenCount>0){
+       labelsNote.hidden=false;
+       labelsNote.textContent=`Mostrando ${layout.labels.length} de ${layout.totalCount} piezas · pasá el cursor sobre cualquier pieza para identificarla`;
+      }else{
+       labelsNote.hidden=true;
+       labelsNote.textContent='';
+      }
+     }
+    }else if(!labelsLayer.hidden||lastLabelsKey!==''){
+     labelsLayer.hidden=true;labelsNote.hidden=true;lastLabelsKey='';
+     labelsSvg.replaceChildren();labelsList.replaceChildren();
+    }
+    dirty=false;
+   }
 
   };animate();
   const contextLost=(e:Event)=>{e.preventDefault();fail.current('Tu dispositivo pausó la sesión 3D. Recargá la página para seguir.');};renderer.domElement.addEventListener('webglcontextlost',contextLost);
-  return()=>{disposed=true;abort.abort();cancelAnimationFrame(frame);observer.disconnect();controls.dispose();geometries.forEach(g=>g.dispose());materials.forEach(m=>m.dispose());scene.traverse(o=>{if(o instanceof T.Mesh&&!geometries.includes(o.geometry)){o.geometry.dispose();const ms=Array.isArray(o.material)?o.material:[o.material];ms.forEach(m=>m.dispose());}});env.dispose();partTexture.dispose();selectionTexture.dispose();markerGeometry.dispose();markerMaterial.dispose();hover.remove();renderer.dispose();renderer.domElement.remove();};
+  return()=>{disposed=true;abort.abort();cancelAnimationFrame(frame);observer.disconnect();renderer.domElement.removeEventListener('pointerdown',down);renderer.domElement.removeEventListener('pointermove',move);renderer.domElement.removeEventListener('pointerleave',leave);renderer.domElement.removeEventListener('pointerup',up);renderer.domElement.removeEventListener('pointercancel',cancel);renderer.domElement.removeEventListener('webglcontextlost',contextLost);controls.dispose();geometries.forEach(g=>g.dispose());materials.forEach(m=>m.dispose());scene.traverse(o=>{if(o instanceof T.Mesh&&!geometries.includes(o.geometry)){o.geometry.dispose();const ms=Array.isArray(o.material)?o.material:[o.material];ms.forEach(m=>m.dispose());}});env.dispose();partTexture.dispose();selectionTexture.dispose();markerGeometry.dispose();markerMaterial.dispose();hover.remove();labelsLayer.remove();renderer.dispose();renderer.domElement.remove();};
  },[atlas]);
  return <div className="scene" ref={host}/>;
 }
