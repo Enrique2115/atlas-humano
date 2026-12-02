@@ -43,7 +43,10 @@ export async function updateSession(request: NextRequest) {
 
   const isAuthenticated = Boolean(data?.claims?.sub);
   const { pathname } = request.nextUrl;
-  const isPublicPath = pathname === '/login' || pathname.startsWith('/auth/');
+  const isPublicPath =
+    pathname === '/login' ||
+    pathname === '/auth/confirm' ||
+    pathname === '/auth/signout';
 
   const redirectWithCookies = (targetUrl: URL) => {
     const response = NextResponse.redirect(targetUrl);
